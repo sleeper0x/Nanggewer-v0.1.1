@@ -1,0 +1,67 @@
+name: Build APK Android
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      GODOT: "4.3"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ekstrak proyek dari ZIP (jika diunggah sebagai ZIP)
+        run: |
+          shopt -s nullglob
+          zips=(nanggewer*.zip)
+          if [ ${#zips[@]} -gt 0 ]; then
+            newest=$(ls -t nanggewer*.zip | sort -V | tail -1)
+            echo "Memakai $newest"
+            unzip -o -q "$newest" -x ".github/*"
+          fi
+          test -f project.godot || { echo "project.godot tidak ditemukan. Unggah nanggewer-open-world.zip ke repo."; exit 1; }
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Pasang Godot dan export template
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/${GODOT}-stable"
+          curl -fsSL -o godot.zip "$base/Godot_v${GODOT}-stable_linux.x86_64.zip"
+          curl -fsSL -o templates.tpz "$base/Godot_v${GODOT}-stable_export_templates.tpz"
+          mkdir -p "$HOME/godot" && unzip -q godot.zip -d "$HOME/godot"
+          mv "$HOME/godot/Godot_v${GODOT}-stable_linux.x86_64" "$HOME/godot/godot"
+          dir="$HOME/.local/share/godot/export_templates/${GODOT}.stable"
+          mkdir -p "$dir" && unzip -q -j templates.tpz "templates/android_*" "templates/version.txt" -d "$dir"
+          rm godot.zip templates.tpz
+
+      - name: Siapkan Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "build-tools;34.0.0" "platforms;android-34" > /dev/null
+          mkdir -p "$HOME/.config/godot"
+          for f in editor_settings-4.tres "editor_settings-${GODOT}.tres"; do
+            printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > "$HOME/.config/godot/$f"
+          done
+
+      - name: Build APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/tools/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          mkdir -p build
+          "$HOME/godot/godot" --headless --import
+          "$HOME/godot/godot" --headless --export-debug "Android" build/nanggewer.apk
+          test -s build/nanggewer.apk
+          ls -lh build/nanggewer.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nanggewer-Open-World-APK
+          path: build/nanggewer.apk
+          if-no-files-found: error
